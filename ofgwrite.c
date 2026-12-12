@@ -2017,6 +2017,7 @@ int umount_rootfs(int steps)
 		my_printf("umounting: %s\n", mountlist->dir);
 		strcpy(oldroot_path, "/oldroot");
 		strcat(oldroot_path, mountlist->dir);
+		sleep(1);
 		umount2(oldroot_path, MNT_DETACH);
 		free(mountlist->dir);
 		mountlist = mountlist->next;
@@ -2108,7 +2109,8 @@ void ext4_kernel_dev_found(const char* dev, int partition_number)
 {
 	found_kernel_device = 1;
 	kernel_flash_mode = TARBZ2;
-	sprintf(kernel_device, "%sp%d", dev, partition_number);
+	const char* separator = dev[strlen(dev) - 1] >= '0' && dev[strlen(dev) - 1] <= '9' ? "p" : "";
+	snprintf(kernel_device, sizeof(kernel_device), "%s%s%d", dev, separator, partition_number);
 	my_printf("Using %s as kernel device\n", kernel_device);
 }
 
@@ -2116,7 +2118,8 @@ void ext4_rootfs_dev_found(const char* dev, int partition_number)
 {
 	found_rootfs_device = 1;
 	rootfs_flash_mode = TARBZ2;
-	sprintf(rootfs_device, "%sp%d", dev, partition_number);
+	const char* separator = dev[strlen(dev) - 1] >= '0' && dev[strlen(dev) - 1] <= '9' ? "p" : "";
+	snprintf(rootfs_device, sizeof(rootfs_device), "%s%s%d", dev, separator, partition_number);
 	my_printf("Using %s as rootfs device\n", rootfs_device);
 }
 
@@ -3481,13 +3484,17 @@ int main(int argc, char *argv[])
 			// mount rootfs device
 			if (rootfs_flash_mode == TARBZ2_MTD) // box with mtd subdir feature e.g. sfx6008
 				ret = mount(ubi_fs_name, "/oldroot_remount/", "ubifs", 0, NULL);
+			else if (chkroot_mode == 1)
+				/* Chkroot targets are external Linux partitions.  Do not reuse
+				 * the filesystem type of the currently running UBI rootfs. */
+				ret = mount(rootfs_device, "/oldroot_remount/", "ext4", 0, NULL);
 			else if (rootfs_flash_mode == UBI_LOOP_SUBDIR || rootfs_flash_mode == TARXZ_UBI) // ubi box with subdir feature on external device (USB, SATA,...)
 				ret = mount(rootfs_device, "/oldroot_remount/", "ext4", 0, NULL);
 			else
 				ret = mount(rootfs_device, "/oldroot_remount/", rootfs_fs_type, 0, NULL);
 			if (!ret)
 				my_printf("Mount to /oldroot_remount/ successful\n");
-			else if (errno == EINVAL && rootfs_flash_mode != TARBZ2_MTD && rootfs_flash_mode != UBI_LOOP_SUBDIR && rootfs_flash_mode != TARXZ_UBI)
+			else if (errno == EINVAL && chkroot_mode != 1 && rootfs_flash_mode != TARBZ2_MTD && rootfs_flash_mode != UBI_LOOP_SUBDIR && rootfs_flash_mode != TARXZ_UBI)
 			{
 				// most likely partition is not formatted -> format it
 				char mkfs_cmd[100];
