@@ -61,7 +61,9 @@ static int manual_blit;
 
 static int dim;  /* --dim */
 static int checking;  /* ofgwrite -n writes nothing. */
-static const char *language;  /* --lang */
+/* --lang. English by default: without a language, i18n_init() would follow /etc/enigma2/settings or
+ * the box brand and fall back to German. */
+static const char *language = "en";
 static int win_x, win_y, win_w, win_h;
 static uint32_t *backing;  /* The pixels below the window, the window is blended over them. */
 static uint32_t *screen_copy;  /* The screen before over a running program, to give it back. */
@@ -632,7 +634,8 @@ static void save_screen(void)
 
 void set_language(const char *lang)
 {
-	language = lang;
+	if (lang && *lang)  /* An empty --lang= keeps the language. */
+		language = lang;
 }
 
 int init_framebuffer(int steps)

@@ -666,7 +666,7 @@ void printUsage()
 	my_printf("   --keep-last=N          keep at most N backups in target rootfs\n");
 	my_printf("   --machine-progress     emit machine-readable progress on stderr\n");
 	my_printf("   --no-framebuffer       do not draw on framebuffer\n");
-	my_printf("   --lang=xx              language of the window (de, pl, ar, fi)\n");
+	my_printf("   --lang=xx              language of the window (de, pl, ar, fi), default English\n");
 	my_printf("   --dim                  darken the screen around the window while the GUI or another program runs\n");
 	my_printf("   --features             list supported extensions without probing devices\n");
 	my_printf("   --backup-dream-kernel-a DIR  export shared DM820/DM7080 kernel A into a new directory (read-only)\n");
