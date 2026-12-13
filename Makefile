@@ -78,7 +78,6 @@ OBJ = $(SRC:.c=.o)
 # The flash window: LVGL is the submodule lib/lvgl, configured by include/lv_conf.h, the font is fonts/ofg_font.c.
 SRC_LVGL = $(shell find lib/lvgl/src -name '*.c') $(wildcard fonts/*.c)
 OBJ_LVGL = $(SRC_LVGL:.c=.o)
-override CFLAGS += -Iinclude -Ilib/lvgl -DLV_CONF_INCLUDE_SIMPLE -ffunction-sections -fdata-sections
 OBJ_BUSYBOX = $(SRC_BUSYBOX:.c=.o)
 
 OUT = ofgwrite_bin
@@ -93,6 +92,9 @@ OUT_LIB = ./lib/libmtd.a
 
 CFLAGS ?= -O2
 CFLAGS += -I./include -I./busybox/include -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -Wno-error=implicit-function-declaration
+# Also with CFLAGS on the command line. Last, because make ignores every assignment to CFLAGS without
+# override that follows one with override.
+override CFLAGS += -Iinclude -Ilib/lvgl -DLV_CONF_INCLUDE_SIMPLE -ffunction-sections -fdata-sections
 
 CC ?= gcc
 AR ?= ar
