@@ -1,4 +1,6 @@
 #include "ofgwrite.h"
+#include "dream_kernel.h"
+#include "i18n.h"
 
 #include <stdio.h>
 #include <stdarg.h>
@@ -134,6 +136,7 @@ char *boxname = NULL;
 enum RootfsTypeEnum rootfs_type;
 int stop_e2_needed = 1;
 int chkroot_mode = 0;
+int shared_kernel_slot_one = 0;
 
 const char ofgwrite_version[] = "4.8.1.52";
 
@@ -663,39 +666,24 @@ void printUsage()
 	my_printf("   --keep-last=N          keep at most N backups in target rootfs\n");
 	my_printf("   --machine-progress     emit machine-readable progress on stderr\n");
 	my_printf("   --no-framebuffer       do not draw on framebuffer\n");
+	my_printf("   --lang=xx              language of the window (de, pl, ar, fi)\n");
+	my_printf("   --dim                  darken the screen around the window while the GUI or another program runs\n");
+	my_printf("   --features             list supported extensions without probing devices\n");
+	my_printf("   --backup-dream-kernel-a DIR  export shared DM820/DM7080 kernel A into a new directory (read-only)\n");
 }
 
 char* ReadProcEntry(char *filename)
 {
-	FILE *boxtype_file = fopen(filename,"r");
-	char boxtype_name[20];
-	char *real_boxtype_name = NULL;
-	char c;
-	int i = 0;
-
-	if(boxtype_file)
-	{
-		while ((c = fgetc(boxtype_file)) != EOF && i < sizeof(boxtype_name) - 2)
-		{
-			if (c == '\n')
-			{
-				i--;
-				break;
-			}
-			boxtype_name[i] = c;
-			i++;
-		}
-		boxtype_name[i+1] = '\0';
-		real_boxtype_name = malloc(strlen(boxtype_name) + 1);
-		if (real_boxtype_name)
-			strcpy(real_boxtype_name, boxtype_name);
-
-		fclose(boxtype_file);
+	FILE *file = fopen(filename, "r");
+	char name[64] = "";
+	if (file) {
+		if (!fgets(name, sizeof(name), file))
+			name[0] = '\0';
+		fclose(file);
 	}
-	else
-		my_printf("Can not open this proc entry!\n");
-
-	return real_boxtype_name;
+	name[strcspn(name, "\r\n")] = '\0';
+	/* Callers also handle a missing proc entry as a non-matching model. */
+	return strdup(name);
 }
 
 int find_image_files(char* p)
@@ -805,7 +793,7 @@ int read_args(int argc, char *argv[])
 	enum { OPT_ALLOW_ACTIVE = 256, OPT_TARGET_SLOT, OPT_INJECT_BACKUP,
 	       OPT_INJECT_MARKER, OPT_INJECT_RESTORE_HELPER,
 	       OPT_INJECT_RESTORE_SERVICE, OPT_KEEP_LAST, OPT_MACHINE_PROGRESS,
-	       OPT_NO_FRAMEBUFFER };
+	       OPT_NO_FRAMEBUFFER, OPT_LANG, OPT_DIM };
 	static const struct option long_options[] = {
 												{"android"          , no_argument      , NULL, 'a'},
 												{"currentslot"      , optional_argument, NULL, 'c'},
@@ -827,6 +815,8 @@ int read_args(int argc, char *argv[])
 												{"keep-last"        , required_argument, NULL, OPT_KEEP_LAST},
 												{"machine-progress" , no_argument      , NULL, OPT_MACHINE_PROGRESS},
 												{"no-framebuffer"   , no_argument      , NULL, OPT_NO_FRAMEBUFFER},
+												{"lang"             , required_argument, NULL, OPT_LANG},
+												{"dim"              , no_argument      , NULL, OPT_DIM},
 												{NULL               , no_argument      , NULL,  0} };
 
 	strcpy(slotname, "linuxrootfs");
@@ -916,6 +906,7 @@ int read_args(int argc, char *argv[])
 				break;
 			case 'n':
 				no_write = 1;
+				set_checking(1);
 				break;
 			case 'p':
 				pivot_only = 1;
@@ -993,6 +984,12 @@ int read_args(int argc, char *argv[])
 				break;
 			case OPT_NO_FRAMEBUFFER:
 				no_framebuffer = 1;
+				break;
+			case OPT_LANG:
+				set_language(optarg);
+				break;
+			case OPT_DIM:
+				set_dim(1);
 				break;
 			case '?':
 				show_help = 1;
@@ -1314,10 +1311,13 @@ static void kflash_log_mount_snapshot(const char *label, const char *filename,
 int kernel_flash(char* device, char* filename)
 {
 	kflash_log_mount_snapshot("pre-kernel-flash", filename, device);
-	if (kernel_flash_mode == TARBZ2)
+	if (kernel_flash_mode == DREAM_KERNEL_A)
+		return no_write ? 1 : dream_kernel_write();
+	else if (kernel_flash_mode == TARBZ2)
 		return flash_ext4_kernel(device, filename, kernel_file_stat.st_size, quiet, no_write);
 	else if (kernel_flash_mode == MTD)
 		return flash_ubi_jffs2_kernel(device, filename, quiet, no_write);
+	return 0;
 }
 
 int rootfs_flash(char* device, char* filename, char* nfi_filename)
@@ -1822,8 +1822,9 @@ int umount_rootfs(int steps)
 	if (ret)
 	{
 		my_printf("Error switching runmode!\n");
-		set_error_text("Error switching runmode! Abort flashing.");
-		sleep(5);
+		show_error(N_(UI " could not be stopped."), N_("Nothing was flashed."),
+			FB_CLOSE, 5);
+		fb_wait(5);
 		return 0;
 	}
 
@@ -1833,7 +1834,7 @@ int umount_rootfs(int steps)
 	if (!check_e2_stopped())
 	{
 		my_printf("Error GUI can't be stopped! Abort flashing.\n");
-		set_error_text("Error GUI can't be stopped! Abort flashing.");
+		show_error(N_(UI " could not be stopped."), N_(UI " starts again, nothing was flashed."), FB_NONE, 0);
 		if (init_sys == INIT_SYSTEMD)
 			ret = system("systemctl isolate multi-user.target");
 		else
@@ -1850,7 +1851,6 @@ int umount_rootfs(int steps)
 	{
 		init_framebuffer(steps);
 		show_main_window(1, ofgwrite_version);
-		set_overall_text("Flashing image");
 	}
 	set_step_without_incr("Wait until " UI " is stopped");
 	sleep(2);
@@ -1859,8 +1859,9 @@ int umount_rootfs(int steps)
 	if (ret)
 	{
 		my_printf("Error executing pivot_root!\n");
-		set_error_text("Error pivot_root! Abort flashing.");
-		sleep(5);
+		show_error(N_("The flash environment could not be prepared."), N_(UI " starts again, nothing was flashed."),
+			FB_CLOSE, 5);
+		fb_wait(5);
 		if (init_sys == INIT_SYSTEMD)
 			ret = system("systemctl isolate multi-user.target");
 		else
@@ -1944,13 +1945,9 @@ int umount_rootfs(int steps)
 	if (ret != 0)
 	{
 		my_printf("Error move mounts to newroot (ret=%d)\n", ret);
-		set_error_text1("Error move mounts to newroot. Abort flashing!");
-		// Show which mount failed on framebuffer
-		if (errbuf[0])
-			set_error_text2(errbuf);
-		else
-			set_error_text2("Rebooting in 30 seconds!");
-		sleep(30);
+		show_error(N_("The mounts could not be moved to the flash environment."),
+			errbuf[0] ? errbuf : N_("Nothing was flashed."), FB_REBOOT, 30);
+		fb_wait(30);
 		reboot(LINUX_REBOOT_CMD_RESTART);
 		return 0;
 	}
@@ -2069,9 +2066,8 @@ int umount_rootfs(int steps)
 		else
 		{
 			my_printf("Error remounting root! Abort flashing.\n");
-			set_error_text1("Error remounting root! Abort flashing.");
-			set_error_text2("Rebooting in 30 seconds");
-			sleep(30);
+			show_error(N_("The root file system could not be mounted again."), N_("Nothing was flashed."), FB_REBOOT, 30);
+			fb_wait(30);
 			reboot(LINUX_REBOOT_CMD_RESTART);
 			return 0;
 		}
@@ -2082,9 +2078,9 @@ int umount_rootfs(int steps)
 		if (ret)
 		{
 			my_printf("Error remounting root ro! Abort flashing.\n");
-			set_error_text1("Error remounting root ro! Abort flashing.");
-			set_error_text2("Rebooting in 30 seconds");
-			sleep(30);
+			show_error(N_("The root file system could not be mounted read-only."), N_("Nothing was flashed."), FB_REBOOT,
+				30);
+			fb_wait(30);
 			reboot(LINUX_REBOOT_CMD_RESTART);
 			return 0;
 		}
@@ -2632,6 +2628,9 @@ void readProcCmdline()
 		find_store_substring(line, "root=", current_rootfs_device);
 		find_store_substring(line, "kernel=", current_kernel_device);
 		find_store_substring(line, "rootsubdir=", current_rootfs_sub_dir);
+		char kernel_policy[sizeof(line)] = { 0 };
+		find_store_substring(line, "kernelpolicy=", kernel_policy);
+		shared_kernel_slot_one = !strcmp(kernel_policy, "slot1");
 
 		boxname = ReadProcEntry("/proc/stb/info/model");
 		if ((strstr(line, "others") != NULL ||
@@ -2673,7 +2672,81 @@ void readProcCmdline()
 	fclose(f);
 }
 
-void find_kernel_rootfs_device()
+static int find_dream_devices(void)
+{
+	char actual_device[1000], actual_subdir[1000];
+	struct stat current_stat, target_stat;
+	FILE *mounts;
+	struct mntent *entry;
+
+	if (android || !strcmp(kexec_mode, "1") || strcmp(slotname, "linuxrootfs") ||
+	    (user_kernel && strcmp(kernel_device_arg, "mmcblk0"))) {
+		my_printf("Dream: bank A uses /dev/mmcblk0 with a fixed offset; incompatible kernel override or boot mode\n");
+		return 0;
+	}
+	if (!dream_kernel_running_root(actual_device, sizeof(actual_device), actual_subdir, sizeof(actual_subdir)))
+		return 0;
+	if (flash_rootfs && !user_rootfs && strcmp(actual_device, "/dev/mmcblk0p1")) {
+		my_printf("Dream: external running root; explicitly select the rootfs device\n");
+		return 0;
+	}
+	if ((rootsubdir_check && actual_subdir[0]) ||
+	    (multiboot_partition != -1 && !actual_subdir[0])) {
+		my_printf("Dream: requested rootfs mode does not match the mounted Chkroot layout\n");
+		return 0;
+	}
+	strcpy(current_rootfs_device, actual_device);
+	strcpy(current_rootfs_sub_dir, actual_subdir);
+	if (multiboot_partition == -1)
+		strcpy(rootfs_sub_dir, actual_subdir);
+	else
+		snprintf(rootfs_sub_dir, sizeof(rootfs_sub_dir), "linuxrootfs%d", multiboot_partition);
+	if (user_rootfs) {
+		if (strlen(rootfs_device_arg) > sizeof(rootfs_device) - sizeof("/dev/"))
+			return 0;
+		strcpy(rootfs_device, "/dev/");
+		strcat(rootfs_device, rootfs_device_arg);
+	} else
+		strcpy(rootfs_device, "/dev/mmcblk0p1");
+	if (flash_rootfs && (stat(rootfs_device, &target_stat) || !S_ISBLK(target_stat.st_mode)))
+		return 0;
+	if (flash_rootfs && user_rootfs && multiboot_partition == -1 && actual_subdir[0] &&
+	    strcmp(rootfs_device, actual_device)) {
+		my_printf("Dream: an explicit target slot is required for a different Chkroot device\n");
+		return 0;
+	}
+	stop_e2_needed = force_e2_stop ||
+		(!stat("/", &current_stat) && flash_rootfs &&
+		 current_stat.st_dev == target_stat.st_rdev && !strcmp(actual_subdir, rootfs_sub_dir));
+	/* A journal-aborted root must not reach the destructive flash phase. */
+	if (flash_rootfs && !no_write) {
+		mounts = setmntent("/proc/mounts", "r");
+		if (!mounts) {
+			my_printf("Dream: cannot check rootfs mount state\n");
+			return 0;
+		}
+		while ((entry = getmntent(mounts))) {
+			struct stat mounted;
+			if (hasmntopt(entry, "ro") && !stat(entry->mnt_fsname, &mounted) &&
+			    S_ISBLK(mounted.st_mode) && mounted.st_rdev == target_stat.st_rdev) {
+				my_printf("Dream: target rootfs is mounted read-only; resolve its filesystem/device error before flashing\n");
+				endmntent(mounts);
+				return 0;
+			}
+		}
+		endmntent(mounts);
+	}
+	chkroot_mode = actual_subdir[0] != '\0';
+	strcpy(kernel_device, "/dev/mmcblk0");
+	kernel_flash_mode = DREAM_KERNEL_A;
+	rootfs_flash_mode = TARBZ2;
+	found_kernel_device = found_rootfs_device = 1;
+	my_printf("Dream: actual root %s/%s, target root %s/%s; all Chkroot slots share kernel A\n",
+	          actual_device, actual_subdir, rootfs_device, rootfs_sub_dir);
+	return dream_kernel_check_device();
+}
+
+int find_kernel_rootfs_device()
 {
 	int mtd_kernel_found = found_kernel_device;
 
@@ -2681,6 +2754,12 @@ void find_kernel_rootfs_device()
 	// current_kernel_device, current_rootfs_sub_dir, kexec_mode, boxname.
 	// Also attempts blkdevparts parsing as a side effect.
 	readProcCmdline();
+	if (flash_kernel && shared_kernel_slot_one && multiboot_partition != 1) {
+		my_printf("Only slot 1 may update the shared kernel; use a rootfs-only update for other slots\n");
+		return 0;
+	}
+	if (flash_kernel && dream_kernel_model(boxname))
+		return find_dream_devices();
 
 	// Save blkdevparts result and reset — deterministic methods get priority
 	int cmdline_found_kernel = found_kernel_device;
@@ -2716,7 +2795,7 @@ void find_kernel_rootfs_device()
 		if (profile_present && profile_ofgwrite_unsupported)
 		{
 			my_printf("Profile config: Ofgwrite disabled for this machine; skipping fallbacks\n");
-			return;
+			return 0;
 		}
 	}
 
@@ -2782,7 +2861,7 @@ void find_kernel_rootfs_device()
 		{
 			found_rootfs_device = 0;
 			my_printf("Error: In case of rootSubDir multiboot with user defined rootfs -m parameter is mandatory\n", rootfs_device);
-			return;
+			return 0;
 		}
 
 		found_rootfs_device = 1;
@@ -2850,6 +2929,7 @@ void find_kernel_rootfs_device()
 		stop_e2_needed = 0;
 		my_printf("Flashing currently not running image\n");
 	}
+	return 1;
 }
 
 // Checks whether kernel and rootfs device is bigger than the kernel and rootfs file
@@ -2874,6 +2954,10 @@ int check_device_size()
 		if (kernel_file_stat.st_size > devsize)
 		{
 			my_printf("Kernel file(%lld) is bigger than kernel device(%llu). Aborting\n", kernel_file_stat.st_size, devsize);
+			return 0;
+		}
+		if (flash_kernel && shared_kernel_slot_one && kernel_file_stat.st_size != devsize) {
+			my_printf("A shared raw kernel update must contain the complete kernel partition\n");
 			return 0;
 		}
 	}
@@ -3239,25 +3323,36 @@ int apply_keep_last(int keep_n, const char *target_rootfs)
 void handle_busybox_fatal_error()
 {
 	my_printf("Error flashing rootfs! System won't boot. Please flash backup! System will reboot in 60 seconds\n");
-	set_error_text1("Error untar rootfs. System won't boot!");
-	set_error_text2("Please flash backup! Rebooting in 60 sec");
+	show_error(N_("The rootfs could not be unpacked. The flashed image will not start like this."),
+		N_("Flash a backup."), stop_e2_needed ? FB_REBOOT : FB_CLOSE, stop_e2_needed ? 60 : 30);
 	if (stop_e2_needed)
 	{
-		sleep(60);
+		fb_wait(60);
 		reboot(LINUX_REBOOT_CMD_RESTART);
 	}
-	sleep(30);
+	fb_wait(30);
 	close_framebuffer();
 	exit(OFG_EXIT_WRITE_FAILURE);
 }
 
 int main(int argc, char *argv[])
 {
+	if (argc == 2 && !strcmp(argv[1], "--features")) {
+		printf("dream-kernel-a\ndream-kernel-a-backup\ndim\nlang\n");
+		return EXIT_SUCCESS;
+	}
 	// Check if running on a box or on a PC. Stop working on PC to prevent overwriting important files
 #if defined(__i386) || defined(__x86_64__)
 	my_printf("You're running ofgwrite on a PC. Aborting...\n");
 	exit(OFG_EXIT_PREFLIGHT_FAIL);
 #endif
+	if (argc >= 2 && !strcmp(argv[1], "--backup-dream-kernel-a")) {
+		if (argc != 3) {
+			fprintf(stderr, "Usage: ofgwrite_bin --backup-dream-kernel-a NEW-DIRECTORY\n");
+			return EXIT_FAILURE;
+		}
+		return dream_kernel_backup_a(argv[2]) ? EXIT_SUCCESS : EXIT_FAILURE;
+	}
 
 	// Open log
 	openlog("ofgwrite", LOG_CONS | LOG_NDELAY, LOG_USER);
@@ -3300,7 +3395,8 @@ int main(int argc, char *argv[])
 	// find kernel and rootfs devices
 	my_printf("\n");
 	read_mtd_file();
-	find_kernel_rootfs_device();
+	if (!find_kernel_rootfs_device())
+		return EXIT_FAILURE;
 
 	if (flash_kernel && (!found_kernel_device || kernel_filename[0] == '\0'))
 	{
@@ -3350,6 +3446,16 @@ int main(int argc, char *argv[])
 		return OFG_EXIT_SUCCESS;
 	}
 
+	if (kernel_flash_mode == DREAM_KERNEL_A) {
+		atexit(dream_kernel_cleanup);
+		if (!dream_kernel_prepare(boxname, kernel_filename))
+			return EXIT_FAILURE;
+		if (no_write) {
+			my_printf("Dream: validated bank A plan only; no device writes, mounts, process stops or reboot\n");
+			return EXIT_SUCCESS;
+		}
+	}
+
 	my_printf("\n");
 
 	if (flash_kernel && !flash_rootfs) // flash only kernel
@@ -3363,7 +3469,6 @@ int main(int argc, char *argv[])
 		{
 			init_framebuffer(2);
 			show_main_window(0, ofgwrite_version);
-			set_overall_text("Flashing kernel");
 		}
 
 		if (!kernel_flash(kernel_device, kernel_filename))
@@ -3374,15 +3479,15 @@ int main(int argc, char *argv[])
 		if (!quiet && ret == OFG_EXIT_SUCCESS)
 		{
 			my_printf("done\n");
-			set_step("Successfully flashed kernel!");
-			sleep(5);
+			show_success(no_write ? N_("The check was successful.") : N_("The kernel was flashed."), FB_CLOSE, 5);
+			fb_wait(5);
 		}
 		else if (ret != OFG_EXIT_SUCCESS)
 		{
 			my_printf("failed. System won't boot. Please flash backup!\n");
-			set_error_text1("Error flashing kernel. System won't boot!");
-			set_error_text2("Please flash backup! Go back to " UI " in 60 sec");
-			sleep(60);
+			show_error(N_("The kernel could not be flashed. The flashed image will not start like this."),
+				N_("Flash a backup."), FB_CLOSE, 60);
+			fb_wait(60);
 		}
 		closelog();
 		close_framebuffer();
@@ -3406,13 +3511,14 @@ int main(int argc, char *argv[])
 			steps+= 2;
 		else if (flash_kernel && (rootfs_flash_mode == TARBZ2 || rootfs_flash_mode == TARBZ2_MTD))
 			steps+= 1;
+		if (android)  // Create Kernel.img
+			steps++;
 		if (no_framebuffer)
 			init_progress_tracking(steps);
 		else
 		{
 			init_framebuffer(steps);
 			show_main_window(0, ofgwrite_version);
-			set_overall_text("Flashing image");
 		}
 		set_step("Killing processes");
 
@@ -3508,8 +3614,8 @@ int main(int argc, char *argv[])
 			if (ret)
 			{
 				my_printf("Error remounting root! Abort flashing.\n");
-				set_error_text1("Error mounting root! Abort flashing.");
-				sleep(3);
+				show_error(N_("The root file system could not be mounted."), N_("Nothing was flashed."), FB_CLOSE, 3);
+				fb_wait(3);
 				close_framebuffer();
 				return OFG_EXIT_PREFLIGHT_FAIL;
 			}
@@ -3526,14 +3632,14 @@ int main(int argc, char *argv[])
 		if (!rootfs_flash(rootfs_device, rootfs_filename, nfi_filename))
 		{
 			my_printf("Error flashing rootfs! System won't boot. Please flash backup! System will reboot in 60 seconds\n");
-			set_error_text1("Error flashing rootfs. System won't boot!");
-			set_error_text2("Please flash backup! Rebooting in 60 sec");
+			show_error(N_("The rootfs could not be flashed. The flashed image will not start like this."),
+				N_("Flash a backup."), stop_e2_needed ? FB_REBOOT : FB_CLOSE, stop_e2_needed ? 60 : 3);
 			if (stop_e2_needed)
 			{
-				sleep(60);
+				fb_wait(60);
 				reboot(LINUX_REBOOT_CMD_RESTART);
 			}
-			sleep(3);
+			fb_wait(3);
 			close_framebuffer();
 			return OFG_EXIT_WRITE_FAILURE;
 		}
@@ -3561,8 +3667,8 @@ int main(int argc, char *argv[])
 				if (!inject_backup(inject_backup_path, inject_root))
 				{
 					my_printf("Error: backup injection failed\n");
-					set_error_text1("Error injecting backup into target rootfs");
-					sleep(3);
+					show_error(N_("Error injecting backup into target rootfs"), NULL, FB_CLOSE, 3);
+					fb_wait(3);
 					close_framebuffer();
 					return OFG_EXIT_WRITE_FAILURE;
 				}
@@ -3574,8 +3680,8 @@ int main(int argc, char *argv[])
 						inject_restore_service_path, inject_root))
 				{
 					my_printf("Error: restore runtime injection failed\n");
-					set_error_text1("Error injecting restore runtime");
-					sleep(3);
+					show_error(N_("Error injecting restore runtime"), NULL, FB_CLOSE, 3);
+					fb_wait(3);
 					close_framebuffer();
 					return OFG_EXIT_WRITE_FAILURE;
 				}
@@ -3585,8 +3691,8 @@ int main(int argc, char *argv[])
 				if (!inject_marker(inject_marker_path, inject_root))
 				{
 					my_printf("Error: marker injection failed\n");
-					set_error_text1("Error injecting restore marker");
-					sleep(3);
+					show_error(N_("Error injecting restore marker"), NULL, FB_CLOSE, 3);
+					fb_wait(3);
 					close_framebuffer();
 					return OFG_EXIT_WRITE_FAILURE;
 				}
@@ -3607,14 +3713,14 @@ int main(int argc, char *argv[])
 			if (!kernel_flash(kernel_device, kernel_filename))
 			{
 				my_printf("Error flashing kernel. System won't boot. Please flash backup! Starting " UI " in 60 seconds\n");
-				set_error_text1("Error flashing kernel. System won't boot!");
-				set_error_text2("Please flash backup! Starting " UI " in 60 sec");
+				show_error(N_("The kernel could not be flashed. The flashed image will not start like this."),
+					N_("Flash a backup."), stop_e2_needed ? FB_REBOOT : FB_CLOSE, stop_e2_needed ? 60 : 3);
 				if (stop_e2_needed)
 				{
-					sleep(60);
+					fb_wait(60);
 					reboot(LINUX_REBOOT_CMD_RESTART);
 				}
-				sleep(3);
+				fb_wait(3);
 				close_framebuffer();
 				return OFG_EXIT_WRITE_FAILURE;
 			}
@@ -3683,14 +3789,16 @@ int main(int argc, char *argv[])
 					 && access("/dreamcard/kernel.img", F_OK) == 0) {
 						snprintf(filename, sizeof(filename), "/dreamcard/kernel.img");
 					} else {
-						size_t length = strlen(rootfs_device);
-						int kernelnr = (length > 0) ? rootfs_device[length - 1] - '0' : -1;
-						if (kernelnr < 0 || kernelnr > 9) {
+						// The partition number names the kernel, e.g. /dev/mmcblk1p12 -> kernel12.img
+						const char *partition = strrchr(rootfs_device, 'p');
+						char *end = NULL;
+						long kernelnr = partition ? strtol(partition + 1, &end, 10) : -1;
+						if (!partition || end == partition + 1 || *end != '\0' || kernelnr < 2 || kernelnr > 99) {
 							my_printf("Error: Invalid kernel number\n");
 							rmdir(dreamcard_mount);
 							return OFG_EXIT_INVALID_INPUT;
 						}
-						snprintf(filename, sizeof(filename), "/dreamcard/kernel%d.img", kernelnr);
+						snprintf(filename, sizeof(filename), "/dreamcard/kernel%ld.img", kernelnr);
 					}
 					my_printf("start generate %s image on %s\n", filename, dreamcard_device);
 					generate_boot_image(filename);
@@ -3717,17 +3825,17 @@ int main(int argc, char *argv[])
 			ret = umount2("/newroot/", MNT_DETACH);
 			ret = rmdir("/newroot/");
 			my_printf("Successfully flashed image\n");
-			set_step("Successfully flashed!");
 		}
 		else
 		{
 			ret = umount("/oldroot_remount/");
 			my_printf("Successfully flashed image Rebooting in 3 seconds...\n");
-			set_step("Successfully flashed! Rebooting in 3 seconds");
 		}
+		show_success(no_write ? N_("The check was successful.") : N_("The image was flashed."),
+			!no_write && stop_e2_needed ? FB_REBOOT : FB_CLOSE, 3);
 		fflush(stdout);
 		fflush(stderr);
-		sleep(3);
+		fb_wait(3);
 		if (!no_write && stop_e2_needed)
 		{
 			reboot(LINUX_REBOOT_CMD_RESTART);

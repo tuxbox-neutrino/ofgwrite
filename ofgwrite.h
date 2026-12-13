@@ -39,7 +39,7 @@ enum RootfsTypeEnum
 
 enum FlashModeTypeEnum
 {
-	FLASH_MODE_UNKNOWN, MTD, TARBZ2, TARBZ2_MTD, UBI_LOOP_SUBDIR, TARXZ_UBI
+	FLASH_MODE_UNKNOWN, MTD, TARBZ2, TARBZ2_MTD, UBI_LOOP_SUBDIR, TARXZ_UBI, DREAM_KERNEL_A
 };
 // TARBZ2, TARBZ2_MTD is also used for xz compressed rootfs
 
@@ -56,18 +56,26 @@ extern enum ImageTypeEnum image_type;
 void my_printf(const char *format, ...);
 void my_fprintf(FILE* stream, const char *format, ...);
 
-void set_step(char*);
+/* After an error or success: what follows the countdown of fb_wait(). */
+enum fb_after
+{
+	FB_NONE, FB_REBOOT, FB_CLOSE
+};
+
+int set_step(char*);
 void set_step_without_incr(char* str);
 void set_step_progress(int percent);
-void set_overall_progress(int step);
-void set_error_text(char* str);
-void set_error_text1(char* str);
-void set_error_text2(char* str);
+void set_info_text(char* str);
+void show_error(const char* message, const char* advice, enum fb_after after, int seconds);
+void show_success(const char* message, enum fb_after after, int seconds);
+void fb_wait(int seconds);
+void set_dim(int on);
+void set_checking(int on);
+void set_language(const char* lang);
 void init_progress_tracking(int steps);
 int init_framebuffer(int steps);
 void close_framebuffer();
-void set_overall_text(char* str);
-int show_main_window(int show_background_image, const char* version);
+int show_main_window(int alone, const char* version);
 
 /* Stable exit codes (contract: docs/ONLINE-FLASH-CONCEPT.md) */
 #define OFG_EXIT_SUCCESS             0
