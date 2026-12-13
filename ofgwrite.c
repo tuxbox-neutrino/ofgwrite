@@ -3339,7 +3339,7 @@ int main(int argc, char *argv[])
 {
 	if (argc == 2 && !strcmp(argv[1], "--features")) {
 		printf("dream-kernel-a\ndream-kernel-a-backup\ndim\nlang\n");
-		return EXIT_SUCCESS;
+		return OFG_EXIT_SUCCESS;
 	}
 	// Check if running on a box or on a PC. Stop working on PC to prevent overwriting important files
 #if defined(__i386) || defined(__x86_64__)
@@ -3349,9 +3349,9 @@ int main(int argc, char *argv[])
 	if (argc >= 2 && !strcmp(argv[1], "--backup-dream-kernel-a")) {
 		if (argc != 3) {
 			fprintf(stderr, "Usage: ofgwrite_bin --backup-dream-kernel-a NEW-DIRECTORY\n");
-			return EXIT_FAILURE;
+			return OFG_EXIT_INVALID_INPUT;
 		}
-		return dream_kernel_backup_a(argv[2]) ? EXIT_SUCCESS : EXIT_FAILURE;
+		return dream_kernel_backup_a(argv[2]) ? OFG_EXIT_SUCCESS : OFG_EXIT_GENERIC_FAILURE;
 	}
 
 	// Open log
@@ -3396,7 +3396,7 @@ int main(int argc, char *argv[])
 	my_printf("\n");
 	read_mtd_file();
 	if (!find_kernel_rootfs_device())
-		return EXIT_FAILURE;
+		return OFG_EXIT_INVALID_INPUT;
 
 	if (flash_kernel && (!found_kernel_device || kernel_filename[0] == '\0'))
 	{
@@ -3432,6 +3432,14 @@ int main(int argc, char *argv[])
 	if (!check_device_size())
 		return OFG_EXIT_PREFLIGHT_FAIL;
 
+	if (kernel_flash_mode == DREAM_KERNEL_A) {
+		atexit(dream_kernel_cleanup);
+		if (!dream_kernel_prepare(boxname, kernel_filename))
+			return OFG_EXIT_PREFLIGHT_FAIL;
+		if (no_write)
+			my_printf("Dream: validated bank A plan only; no device writes, mounts, process stops or reboot\n");
+	}
+
 	if (no_write)
 	{
 		my_printf("No-write mode: resolved kernel=%s rootfs=%s sub_dir=%s; skipping all flash writes\n",
@@ -3444,16 +3452,6 @@ int main(int argc, char *argv[])
 			fflush(stderr);
 		}
 		return OFG_EXIT_SUCCESS;
-	}
-
-	if (kernel_flash_mode == DREAM_KERNEL_A) {
-		atexit(dream_kernel_cleanup);
-		if (!dream_kernel_prepare(boxname, kernel_filename))
-			return EXIT_FAILURE;
-		if (no_write) {
-			my_printf("Dream: validated bank A plan only; no device writes, mounts, process stops or reboot\n");
-			return EXIT_SUCCESS;
-		}
 	}
 
 	my_printf("\n");
