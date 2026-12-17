@@ -124,6 +124,12 @@ int flash_unpack_rootfs(char* filename, int quiet, int no_write);
 /* After kernel_flash succeeds, caller invokes this to finally delete the
  * retained old rootfs backup (e.g. linuxrootfsN.old). See flash_ext4.c. */
 void flash_unpack_rootfs_cleanup_backup(void);
+/* For the busybox fatal-error handler: whether this process runs the rootfs
+ * extraction (and is not tar's decompressor child), putting the old rootfs
+ * back after a failed extraction, and whether that happened. */
+int flash_unpack_rootfs_owns_extraction(void);
+int flash_unpack_rootfs_restore_backup(void);
+int flash_unpack_rootfs_restored(void);
 int flash_ubi_jffs2_kernel(char* device, char* filename, int quiet, int no_write);
 int flash_ubi_jffs2_rootfs(char* device, char* filename, enum RootfsTypeEnum rootfs_type, int quiet, int no_write);
 int flash_erase_main(int argc, char **argv);

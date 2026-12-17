@@ -3320,9 +3320,51 @@ int apply_keep_last(int keep_n, const char *target_rootfs)
 	return 1;
 }
 
+/* Flushes and releases the target rootfs mount. A flash of the inactive slot
+ * also drops /newroot, so the running system keeps no trace of the attempt. */
+static void release_target_mounts(void)
+{
+	if (chdir("/") != 0)	// tar -C may have left the working directory in the target
+		my_printf("Warning: chdir / failed: %s\n", strerror(errno));
+	sync();
+	if (umount("/oldroot_remount/") != 0)	// blocking umount to flush dirty pages
+		umount2("/oldroot_remount/", MNT_DETACH);	// fallback if mountpoint is busy
+	if (stop_e2_needed)
+		return;
+	rmdir("/oldroot_remount/");
+	umount2("/newroot/", MNT_DETACH);
+	rmdir("/newroot/");
+}
+
+/* The extraction failed and flash_unpack_rootfs() put the old rootfs back, so
+ * the slot holds what it held before. */
+static void report_restored_rootfs(int seconds)
+{
+	my_printf("Error flashing rootfs, the previous rootfs of the slot was restored%s\n",
+		stop_e2_needed ? ". Rebooting" : "");
+	release_target_mounts();
+	show_error(N_("Nothing was flashed."), NULL, stop_e2_needed ? FB_REBOOT : FB_CLOSE, seconds);
+	fb_wait(seconds);
+	if (stop_e2_needed)
+		reboot(LINUX_REBOOT_CMD_RESTART);
+	close_framebuffer();
+}
+
 void handle_busybox_fatal_error()
 {
-	my_printf("Error flashing rootfs! System won't boot. Please flash backup! System will reboot in 60 seconds\n");
+	die_func = NULL;
+	if (!flash_unpack_rootfs_owns_extraction())
+		_exit(OFG_EXIT_WRITE_FAILURE);	// tar's decompressor child
+
+	if (flash_unpack_rootfs_restore_backup())
+	{
+		report_restored_rootfs(30);
+		exit(OFG_EXIT_WRITE_FAILURE);
+	}
+
+	my_printf("Error flashing rootfs! System won't boot. Please flash backup!%s\n",
+		stop_e2_needed ? " System will reboot in 60 seconds" : "");
+	release_target_mounts();
 	show_error(N_("The rootfs could not be unpacked. The flashed image will not start like this."),
 		N_("Flash a backup."), stop_e2_needed ? FB_REBOOT : FB_CLOSE, stop_e2_needed ? 60 : 30);
 	if (stop_e2_needed)
@@ -3629,7 +3671,14 @@ int main(int argc, char *argv[])
 		// Flash rootfs
 		if (!rootfs_flash(rootfs_device, rootfs_filename, nfi_filename))
 		{
-			my_printf("Error flashing rootfs! System won't boot. Please flash backup! System will reboot in 60 seconds\n");
+			if (flash_unpack_rootfs_restored())
+			{
+				report_restored_rootfs(3);
+				return OFG_EXIT_WRITE_FAILURE;
+			}
+			my_printf("Error flashing rootfs! System won't boot. Please flash backup!%s\n",
+				stop_e2_needed ? " System will reboot in 60 seconds" : "");
+			release_target_mounts();
 			show_error(N_("The rootfs could not be flashed. The flashed image will not start like this."),
 				N_("Flash a backup."), stop_e2_needed ? FB_REBOOT : FB_CLOSE, stop_e2_needed ? 60 : 3);
 			if (stop_e2_needed)
