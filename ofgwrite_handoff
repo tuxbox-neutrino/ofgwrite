@@ -211,7 +211,11 @@ else
 fi
 rc=$?
 set -e
-if [ "${rc}" -eq 0 ] && [ -n "${workdir}" ]; then
+# A flash of the running slot goes on in a transient unit after the backend
+# returned and still reads the payload; every other flash has ended here. The
+# backend allows the running slot by the same rule.
+if [ "${rc}" -eq 0 ] && [ -n "${workdir}" ] \
+	&& [ "${FLASH_ALLOW_ACTIVE_SLOT:-${FLASH_OFGWRITE_ALLOW_ACTIVE_SLOT_DEFAULT:-0}}" = "1" ]; then
 	cleanup_enabled="0"
 	printf '%s\n' "Preserving extracted payload in ${workdir} while flash continues" >&2
 fi
